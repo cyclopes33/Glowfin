@@ -394,14 +394,21 @@ def test_a_constant_holding_another_name_reads_that_name(env_names: Workspace) -
     assert _stale(env_names, "Set `JOBS_SECRET` to sign cookies.") == []
 
 
-def test_path_outside_teh_project_are_skipped(workspace :Workspace) -> None:
-    def check (doc_file: str, line:str) -> list[str]:
+def test_path_outside_the_project_are_skipped(workspace: Workspace) -> None:
+    def check(doc_file: str, line: str) -> list[str]:
         statements = read_statements(doc_file, line + "\n")
-        found = check_references(
-            statements,workspace.project,workspace.history,workspace.tree
-        )
+        found = check_references(statements, workspace.project, workspace.history, workspace.tree)
         return [r.name for r in found]
+
     assert check("README.md", "They are read from `../shared/config.py` at startup.") == []
     assert check("README.md", "Look in `../` first.") == []
     assert check("docs/guide.md", "It reads `../../shared/config.py` first.") == []
     assert check("docs/guide.md", "Run `../scripts/start.sh`.") == []
+
+
+def test_nested_doc_external_path_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / "frontend").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "frontend" / "package.json").write_text('{"name": "frontend"}\n')
+    (tmp_path / "frontend" / "README.md").write_text(
+        "See `../../shared/config.py` for shared settings.\n"
+    )

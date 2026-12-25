@@ -359,7 +359,8 @@ def _path_options(m: Mention, tree: Tree) -> list[str]:
             if any(f"{base}/{marker}" in tree.files for marker in _PROJECT_MARKERS):
                 options.append(f"{base}/{path}")
                 break
-    return [o for o in dict.fromkeys(options) if not o.startswith("..")]
+    normalized = [posixpath.normpath(o) for o in options]
+    return [o for o in dict.fromkeys(normalized) if o != ".." and not o.startswith("../")]
 
 
 _PROJECT_MARKERS = ("go.mod", "package.json", "pyproject.toml", "Cargo.toml", "setup.py", "pom.xml")

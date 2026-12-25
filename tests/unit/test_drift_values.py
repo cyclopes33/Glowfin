@@ -404,6 +404,7 @@ def test_a_served_url_is_the_commands_port_default(tmp_path: Path) -> None:
         ("8080", False, "8000", "high"),
     ]
 
+
 def test_python_file_with_utf8_bom_is_read(tmp_path: Path) -> None:
     path = tmp_path / "pkg/config.py"
     path.parent.mkdir(parents=True, exist_ok=True)
