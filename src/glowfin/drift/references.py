@@ -144,6 +144,8 @@ def check_references(
     for m in found:
         if m.kind == "path":
             options = _path_options(m, tree)
+            if not options:
+                continue
             if not _path_exists(options, tree):
                 absent.append(m)
                 path_candidates[m] = options
