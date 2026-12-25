@@ -660,7 +660,7 @@ def _option_names(call: ast.Call) -> list[str]:
 
 
 def _python(rel: str, text: str) -> Iterator[Binding]:
-    module = ast.parse(text)
+    module = ast.parse(text.lstrip("\ufeff"))
     lines = text.splitlines()
 
     def at(node: ast.AST) -> tuple[int, str]:
