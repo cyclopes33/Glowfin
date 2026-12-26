@@ -353,12 +353,14 @@ def _path_options(m: Mention, tree: Tree) -> list[str]:
     options = [path]
     if doc_dir:
         options.append(posixpath.normpath(posixpath.join(doc_dir, path)))
-        parts = doc_dir.split("/")
-        for i in range(len(parts), 0, -1):
-            base = "/".join(parts[:i])
-            if any(f"{base}/{marker}" in tree.files for marker in _PROJECT_MARKERS):
-                options.append(f"{base}/{path}")
-                break
+        if not path.startswith(".."):
+            parts = doc_dir.split("/")
+            parts = doc_dir.split("/")
+            for i in range(len(parts), 0, -1):
+                base = "/".join(parts[:i])
+                if any(f"{base}/{marker}" in tree.files for marker in _PROJECT_MARKERS):
+                    options.append(f"{base}/{path}")
+                    break
     normalized = [posixpath.normpath(o) for o in options]
     return [o for o in dict.fromkeys(normalized) if o != ".." and not o.startswith("../")]
 

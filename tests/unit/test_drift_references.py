@@ -406,9 +406,26 @@ def test_path_outside_the_project_are_skipped(workspace: Workspace) -> None:
     assert check("docs/guide.md", "Run `../scripts/start.sh`.") == []
 
 
-def test_nested_doc_external_path_is_skipped(tmp_path: Path) -> None:
-    (tmp_path / "frontend").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "frontend" / "package.json").write_text('{"name": "frontend"}\n')
-    (tmp_path / "frontend" / "README.md").write_text(
-        "See `../../shared/config.py` for shared settings.\n"
+def test_nested_doc_external_path_is_skipped(workspace) -> None:
+    text = "Edit `shared/../../x/config.py` first.\n\n```bash\n./configure\n```\n"
+    statements = read_statements("README.md", text)
+    assert check_references(statements, workspace.project, workspace.history, workspace.tree) == []
+
+
+def test_relative_parent_path_skips_subproject_root_option() -> None:
+    from glowfin.drift.docset import Tree
+    from glowfin.drift.mentions import Mention
+    from glowfin.drift.references import _path_options
+    from glowfin.drift.statements import Statement
+
+    tree = Tree.of(
+        [
+            "web/package.json",
+            "web/docs/a.md",
+            "web/shared/config.py",
+            "shared/config.py",
+        ]
     )
+    stmt = Statement("web/docs/a.md", 1, "See `../shared/config.py`.")
+    mention = Mention(stmt, "path", "../shared/config.py", "../shared/config.py")
+    assert _path_options(mention, tree) == ["web/shared/config.py"]
