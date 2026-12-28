@@ -266,6 +266,63 @@ def test_helm_values_and_release_managed_keys(tmp_path: Path) -> None:
     ]
 
 
+def test_helm_removed_key(tmp_path: Path) -> None:
+    chart = tmp_path / "charts/app"
+    chart.mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("name: app\nversion: 0.1.0\n")
+    (chart / "values.yaml").write_text("app:\n  replicas: 2\n")
+    doc = """\
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `replicas` | int | `2` | Replicas. |
+| `oldSetting` | bool | `false` | Removed key. |
+"""
+    assert sorted(_verdicts(tmp_path, doc, "charts/app/README.md")) == [
+        ("oldSetting", "false", False, "<missing>"),
+        ("replicas", "2", True, "2"),
+    ]
+
+
+def test_helm_nested_lists_and_empty_containers(tmp_path: Path) -> None:
+    chart = tmp_path / "charts/app"
+    chart.mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("name: app\nversion: 0.1.0\n")
+    (chart / "values.yaml").write_text(
+        "global:\n  labels: {}\n  env: []\n  args:\n    - --verbose\n"
+    )
+    doc = """\
+| Key | Type | Default | Description |
+|---|---|---|---|
+| global.labels | object | `{}` | Labels. |
+| global.env | list | `[]` | Env vars. |
+| global.args | list | `["--verbose"]` | Args. |
+| global.removedNested.key | string | `"foo"` | Gone. |
+"""
+    assert sorted(_verdicts(tmp_path, doc, "charts/app/README.md")) == [
+        ("global.env", "[]", True, "[]"),
+        ("global.removedNested.key", "foo", False, "<missing>"),
+    ]
+
+
+def test_helm_quoted_vs_unquoted_defaults(tmp_path: Path) -> None:
+    chart = tmp_path / "charts/app"
+    chart.mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("name: app\nversion: 0.1.0\n")
+    (chart / "values.yaml").write_text('app:\n  mode: "fast"\n  retries: 3\n  enabled: true\n')
+    doc = """\
+| Key | Type | Default | Description |
+|---|---|---|---|
+| app.mode | string | `"fast"` | Quoted string. |
+| app.retries | int | 3 | Unquoted int. |
+| app.enabled | bool | true | Unquoted bool. |
+"""
+    assert sorted(_verdicts(tmp_path, doc, "charts/app/README.md")) == [
+        ("app.enabled", "true", True, "true"),
+        ("app.mode", "fast", True, "fast"),
+        ("app.retries", "3", True, "3"),
+    ]
+
+
 def _bindings(rel: str, text: str) -> list[tuple[str, str, str]]:
     from glowfin.drift.values import _scanner
 
