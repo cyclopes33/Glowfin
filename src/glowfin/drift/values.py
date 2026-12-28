@@ -286,9 +286,12 @@ def _table_claims(statement: Statement) -> list[ValueClaim]:
     index = next((i for i, n in enumerate(names) if n in _DEFAULT_COLUMNS), None)
     if index is None or index == 0 or index >= len(statement.columns):
         return []
-    spans = re.findall(r"`([^`]+)`", statement.columns[0])
+    col0 = statement.columns[0].strip()
+    spans = re.findall(r"`([^`]+)`", col0)
     if len(spans) > 1 and all(s.startswith("-") for s in spans):
         spans = [max(spans, key=len)]  # `-n`, `--namespace`
+    if not spans and _KEY_RE.match(col0):
+        spans = [col0]
     if len(spans) != 1 or not _KEY_RE.match(spans[0].strip()):
         return []
     key = spans[0].strip()
@@ -622,6 +625,31 @@ class ValueIndex:
         if owned:
             return owned, True, foreign
         return pool, False, foreign
+
+    def missing_helm_key(self, claim: ValueClaim) -> Binding | None:
+        """A Helm README table key that doesn't exist in that chart's values.yaml."""
+        if claim.form != "table" or claim.kind not in {"path", "name"}:
+            return None
+        doc = claim.statement.doc_file
+        for chart, bindings in self.charts.items():
+            if not doc.startswith(f"{chart}/"):
+                continue
+            parts = tuple(claim.key.split("."))
+            if _release_managed(parts, set()):
+                return None
+            if any(b.path[-len(parts) :] == parts for b in bindings):
+                return None
+            return Binding(
+                claim.name,
+                f"{chart}/values.yaml",
+                1,
+                "",
+                "<missing>",
+                "values",
+                PurePosixPath(chart).name,
+                parts,
+            )
+        return None
 
 
 def code_texts(root: Path, tree: Tree) -> Iterator[tuple[str, str]]:
@@ -1249,9 +1277,18 @@ def _helm_values(root: Path, rel: str, chart: str) -> Iterator[Binding]:
 
     def walk(current: yaml.Node | None, path: tuple[str, ...]) -> Iterator[Binding]:
         if isinstance(current, yaml.MappingNode):
+            if not current.value and path:
+                line = current.start_mark.line + 1
+                src = lines[line - 1].strip() if 0 < line <= len(lines) else ""
+                yield Binding(path[-1], rel, line, src, "{}", "values", owner, path)
             for key_node, value_node in current.value:
                 if isinstance(key_node, yaml.ScalarNode):
                     yield from walk(value_node, (*path, str(key_node.value)))
+        elif isinstance(current, yaml.SequenceNode) and path:
+            value = "[]" if not current.value else "[...]"
+            line = current.start_mark.line + 1
+            src = lines[line - 1].strip() if 0 < line <= len(lines) else ""
+            yield Binding(path[-1], rel, line, src, value, "values", owner, path)
         elif isinstance(current, yaml.ScalarNode) and path:
             tag = current.tag.rsplit(":", 1)[-1]
             value = {"null": "None", "bool": str(current.value).lower()}.get(tag, current.value)
@@ -1291,6 +1328,9 @@ def check_values(claims: list[ValueClaim], index: ValueIndex) -> list[ValueVerdi
     for claim in claims:
         pool, pinned, foreign = index.candidates(claim)
         if not pool:
+            missing = index.missing_helm_key(claim)
+            if missing is not None:
+                verdicts.append(ValueVerdict(claim, False, missing, "high", 0))
             continue
         match = next(
             (
@@ -1305,7 +1345,7 @@ def check_values(claims: list[ValueClaim], index: ValueIndex) -> list[ValueVerdi
             verdicts.append(ValueVerdict(claim, True, match, "high", len(pool)))
             continue
         first = pool[0]
-        if foreign or any(is_unset(b.value) for b in pool):
+        if foreign or any(is_unset(b.value) or b.value == "[...]" for b in pool):
             continue
         if not all(agree(first.value, b.value) for b in pool[1:]):
             continue  # the code itself has several defaults for this name
