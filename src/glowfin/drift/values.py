@@ -653,10 +653,14 @@ class ValueIndex:
             return None
         if any(b.path[-len(parts) :] == parts for b in bindings):
             return None
-        # 1. Parent of other keys in values.yaml (e.g. ports.web.transport) or under an empty {}
+        # 1. Parent of other keys in values.yaml (e.g. ports.web.transport) or under an empty {} / None
         if any(
             (len(b.path) > len(parts) and b.path[: len(parts)] == parts)
-            or (len(b.path) < len(parts) and b.path == parts[: len(b.path)] and b.value == "{}")
+            or (
+                len(b.path) < len(parts)
+                and b.path == parts[: len(b.path)]
+                and b.value in {"{}", "None"}
+            )
             for b in bindings
         ):
             return None
