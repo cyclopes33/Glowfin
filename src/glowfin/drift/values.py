@@ -476,6 +476,9 @@ class ValueIndex:
     by_name: dict[str, list[Binding]] = field(default_factory=dict)
     charts: dict[str, list[Binding]] = field(default_factory=dict)  # chart dir -> values.yaml
     projects: set[str] = field(default_factory=set)  # sub-project folders
+    chart_commented: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
+    chart_template_keys: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
+    chart_deps: dict[str, set[str]] = field(default_factory=dict)
 
     @classmethod
     def build(cls, root: Path, tree: Tree, claims: list[ValueClaim]) -> ValueIndex:
@@ -519,11 +522,15 @@ class ValueIndex:
         if wanted_charts:
             rewritten = _rewritten_paths(root, tree)
             for chart in wanted_charts:
+                values_rel = f"{chart}/values.yaml"
                 index.charts[chart] = [
                     b
                     for b in _helm_values(root, f"{chart}/values.yaml", chart)
                     if not _release_managed(b.path, rewritten)
                 ]
+                index.chart_commented[chart] = _helm_commented_keys(root, values_rel)
+                index.chart_template_keys[chart] = _helm_template_keys(root, tree, chart)
+                index.chart_deps[chart] = _helm_dependencies(root, f"{chart}/Chart.yaml")
         return index
 
     def project_of(self, doc_file: str) -> str:
@@ -638,6 +645,18 @@ class ValueIndex:
             if _release_managed(parts, set()):
                 return None
             if any(b.path[-len(parts) :] == parts for b in bindings):
+                return None
+            # 1. Parent of other keys in values.yaml (e.g. ports.web.transport)
+            if any(len(b.path) > len(parts) and b.path[: len(parts)] == parts for b in bindings):
+                return None
+            # 2. Dependency key declared in Chart.yaml (e.g. mariadb.auth.rootPassword)
+            if parts[0] in self.chart_deps.get(chart, set()):
+                return None
+            # 3. Commented out in values.yaml
+            if parts in self.chart_commented.get(chart, set()):
+                return None
+            # 4. Only read by templates/ (.Values.<key>)
+            if parts in self.chart_template_keys.get(chart, set()):
                 return None
             return Binding(
                 claim.name,
@@ -1297,6 +1316,71 @@ def _helm_values(root: Path, rel: str, chart: str) -> Iterator[Binding]:
             yield Binding(path[-1], rel, line, src, str(value), "values", owner, path)
 
     yield from walk(node, ())
+
+
+_COMMENTED_KEY_RE = re.compile(r"^(\s*)#\s*([A-Za-z_][\w-]*)\s*:")
+_ACTIVE_KEY_RE = re.compile(r"^(\s*)([A-Za-z_][\w-]*)\s*:")
+_TEMPLATE_VALUE_RE = re.compile(r"\.Values\.([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)")
+
+
+def _helm_commented_keys(root: Path, rel: str) -> set[tuple[str, ...]]:
+    """Keys commented out in values.yaml (e.g. ``# foo:`` or ``#   bar: baz``)."""
+    try:
+        lines = repo_file(root, rel).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return set()
+    found: set[tuple[str, ...]] = set()
+    stack: list[tuple[int, str]] = []
+    for line in lines:
+        active = _ACTIVE_KEY_RE.match(line)
+        commented = _COMMENTED_KEY_RE.match(line)
+        match = active or commented
+        if not match:
+            continue
+        indent, key = len(match.group(1)), match.group(2)
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        stack.append((indent, key))
+        if commented:
+            found.add(tuple(k for _, k in stack))
+    return found
+
+
+def _helm_template_keys(root: Path, tree: Tree, chart: str) -> set[tuple[str, ...]]:
+    """Key paths referenced as ``.Values.<path>`` under ``{chart}/templates/``."""
+    prefix = f"{chart}/templates/"
+    found: set[tuple[str, ...]] = set()
+    for rel in tree.files:
+        if not rel.startswith(prefix):
+            continue
+        try:
+            text = repo_file(root, rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for match in _TEMPLATE_VALUE_RE.finditer(text):
+            found.add(tuple(match.group(1).split(".")))
+    return found
+
+
+def _helm_dependencies(root: Path, chart_yaml: str) -> set[str]:
+    """Dependency names and aliases declared in ``Chart.yaml``."""
+    import yaml
+
+    try:
+        data = yaml.safe_load(
+            repo_file(root, chart_yaml).read_text(encoding="utf-8", errors="replace")
+        )
+    except (yaml.YAMLError, OSError):
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    deps: set[str] = set()
+    for entry in data.get("dependencies") or ():
+        if isinstance(entry, dict):
+            name = entry.get("alias") or entry.get("name")
+            if isinstance(name, str) and name:
+                deps.add(name)
+    return deps
 
 
 # --- verdicts ---------------------------------------------------------------------------------

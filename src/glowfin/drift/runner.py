@@ -292,6 +292,8 @@ def _value_reason(verdict: ValueVerdict, shown: str) -> str:
         )
     if verdict.supported:
         return f"`{shown}` defaults to `{code}` in the code."
+    if code == "<missing":
+        return f"The docs say `{shown}` defaults to `{claim.value}`; not in values.yaml."
     return f"The docs say `{shown}` defaults to `{claim.value}`; the code sets `{code}`."
 
 
