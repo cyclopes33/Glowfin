@@ -596,3 +596,151 @@ def test_form_feed_inside_a_line_does_not_shift_bindings(tmp_path: Path) -> None
     bindings = list(_python("config.py", "# before\x0cstill line one\nDEFAULT_TIMEOUT = 42\n"))
     binding = next(b for b in bindings if b.name == "DEFAULT_TIMEOUT")
     assert binding.line == 2
+
+
+def test_helm_missing_key_message_and_empty_fix() -> None:
+    from glowfin.drift.runner import _value_reason
+    from glowfin.drift.statements import Statement
+    from glowfin.drift.values import Binding, ValueClaim, ValueVerdict
+
+    stmt = Statement(
+        doc_file="charts/app/README.md",
+        line=10,
+        text="| old.key | `1` |",
+        context="",
+        columns=("old.key", "`1`"),
+    )
+    claim = ValueClaim(stmt, "old.key", "1", "table")
+    binding = Binding(
+        "key", "charts/app/values.yaml", 1, "", "<missing>", "values", "app", ("old", "key")
+    )
+    verdict = ValueVerdict(claim, False, binding, "high", 0)
+    message = _value_reason(verdict, claim.key)
+    assert "not in values.yaml" in message
+    assert "<missing>" not in message
+
+
+def test_helm_skips_commented_block_and_empty_object(tmp_path: Path) -> None:
+    from glowfin.drift.docset import Tree
+    from glowfin.drift.statements import Statement
+    from glowfin.drift.values import ValueClaim, ValueIndex, check_values
+
+    chart = tmp_path / "charts" / "app"
+    chart.mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("name: app\nversion: 1.0.0\n", encoding="utf-8")
+    (chart / "values.yaml").write_text(
+        "# lifecycle:\n#   postStartCommand: []\nconfig: {}\n", encoding="utf-8"
+    )
+    tree = Tree(files=("charts/app/Chart.yaml", "charts/app/values.yaml"))
+    claims = [
+        ValueClaim(
+            Statement(
+                doc_file="charts/app/README.md",
+                line=1,
+                text="",
+                context="columns: Key, Default",
+                columns=("lifecycle.postStartCommand", "[]"),
+            ),
+            "lifecycle.postStartCommand",
+            "[]",
+            "table",
+        ),
+        ValueClaim(
+            Statement(
+                doc_file="charts/app/README.md",
+                line=2,
+                text="",
+                context="columns: Key, Default",
+                columns=("config.foo", "bar"),
+            ),
+            "config.foo",
+            "bar",
+            "table",
+        ),
+    ]
+    index = ValueIndex.build(tmp_path, tree, claims)
+    assert check_values(claims, index) == []
+
+
+def test_helm_subchart_readme_and_requirements_yaml(tmp_path: Path) -> None:
+    from glowfin.drift.docset import Tree
+    from glowfin.drift.statements import Statement
+    from glowfin.drift.values import ValueClaim, ValueIndex, check_values
+
+    parent = tmp_path / "charts" / "parent"
+    sub = parent / "charts" / "sub"
+    sub.mkdir(parents=True)
+    (parent / "Chart.yaml").write_text("name: parent\n", encoding="utf-8")
+    (parent / "requirements.yaml").write_text(
+        "dependencies:\n  - name: mariadb\n", encoding="utf-8"
+    )
+    (parent / "values.yaml").write_text("replicaCount: 1\n", encoding="utf-8")
+    (sub / "Chart.yaml").write_text("name: sub\n", encoding="utf-8")
+    (sub / "values.yaml").write_text("subKey: true\n", encoding="utf-8")
+    tree = Tree(
+        files=(
+            "charts/parent/Chart.yaml",
+            "charts/parent/requirements.yaml",
+            "charts/parent/values.yaml",
+            "charts/parent/charts/sub/Chart.yaml",
+            "charts/parent/charts/sub/values.yaml",
+        )
+    )
+    claims = [
+        ValueClaim(
+            Statement(
+                doc_file="charts/parent/README.md",
+                line=1,
+                text="",
+                context="columns: Key, Default",
+                columns=("mariadb.auth.rootPassword", "x"),
+            ),
+            "mariadb.auth.rootPassword",
+            "x",
+            "table",
+        ),
+        ValueClaim(
+            Statement(
+                doc_file="charts/parent/charts/sub/README.md",
+                line=1,
+                text="",
+                context="columns: Key, Default",
+                columns=("subKey", "false"),
+            ),
+            "subKey",
+            "false",
+            "table",
+        ),
+    ]
+    index = ValueIndex.build(tmp_path, tree, claims)
+    verdicts = check_values(claims, index)
+    assert len(verdicts) == 1
+    assert verdicts[0].evidence.file == "charts/parent/charts/sub/values.yaml"
+
+
+def test_helm_unreadable_values_and_invalid_app_version(tmp_path: Path) -> None:
+    from glowfin.drift.docset import Tree
+    from glowfin.drift.statements import Statement
+    from glowfin.drift.values import ValueClaim, ValueIndex, check_values
+
+    chart = tmp_path / "charts" / "app"
+    chart.mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("name: app\nappVersion: 2024-02-30\n", encoding="utf-8")
+    (chart / "values.yaml").write_text(":\n  - [unclosed\n", encoding="utf-8")
+    tree = Tree(files=("charts/app/Chart.yaml", "charts/app/values.yaml"))
+    claims = [
+        ValueClaim(
+            Statement(
+                doc_file="charts/app/README.md",
+                line=1,
+                text="",
+                context="columns: Key, Default",
+                columns=("foo.bar", "1"),
+            ),
+            "foo.bar",
+            "1",
+            "table",
+        )
+    ]
+    index = ValueIndex.build(tmp_path, tree, claims)
+    assert check_values(claims, index) == []

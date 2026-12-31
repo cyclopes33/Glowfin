@@ -638,37 +638,47 @@ class ValueIndex:
         if claim.form != "table" or claim.kind not in {"path", "name"}:
             return None
         doc = claim.statement.doc_file
-        for chart, bindings in self.charts.items():
-            if not doc.startswith(f"{chart}/"):
-                continue
-            parts = tuple(claim.key.split("."))
-            if _release_managed(parts, set()):
-                return None
-            if any(b.path[-len(parts) :] == parts for b in bindings):
-                return None
-            # 1. Parent of other keys in values.yaml (e.g. ports.web.transport)
-            if any(len(b.path) > len(parts) and b.path[: len(parts)] == parts for b in bindings):
-                return None
-            # 2. Dependency key declared in Chart.yaml (e.g. mariadb.auth.rootPassword)
-            if parts[0] in self.chart_deps.get(chart, set()):
-                return None
-            # 3. Commented out in values.yaml
-            if parts in self.chart_commented.get(chart, set()):
-                return None
-            # 4. Only read by templates/ (.Values.<key>)
-            if parts in self.chart_template_keys.get(chart, set()):
-                return None
-            return Binding(
-                claim.name,
-                f"{chart}/values.yaml",
-                1,
-                "",
-                "<missing>",
-                "values",
-                PurePosixPath(chart).name,
-                parts,
-            )
-        return None
+        chart = max(
+            (c for c in self.charts if doc.startswith(f"{c}/")),
+            key=len,
+            default="",
+        )
+        if not chart:
+            return None
+        bindings = self.charts[chart]
+        if not bindings:
+            return None
+        parts = tuple(claim.key.split("."))
+        if _release_managed(parts, set()):
+            return None
+        if any(b.path[-len(parts) :] == parts for b in bindings):
+            return None
+        # 1. Parent of other keys in values.yaml (e.g. ports.web.transport) or under an empty {}
+        if any(
+            (len(b.path) > len(parts) and b.path[: len(parts)] == parts)
+            or (len(b.path) < len(parts) and b.path == parts[: len(b.path)] and b.value == "{}")
+            for b in bindings
+        ):
+            return None
+        # 2. Dependency key declared in Chart.yaml or requirements.yaml
+        if parts[0] in self.chart_deps.get(chart, set()):
+            return None
+        # 3. Commented out in values.yaml (including nested commented-out blocks)
+        if parts in self.chart_commented.get(chart, set()):
+            return None
+        # 4. Only read by templates/ (.Values.<key>)
+        if parts in self.chart_template_keys.get(chart, set()):
+            return None
+        return Binding(
+            claim.name,
+            f"{chart}/values.yaml",
+            1,
+            "",
+            "<missing>",
+            "values",
+            PurePosixPath(chart).name,
+            parts,
+        )
 
 
 def code_texts(root: Path, tree: Tree) -> Iterator[tuple[str, str]]:
@@ -1318,7 +1328,7 @@ def _helm_values(root: Path, rel: str, chart: str) -> Iterator[Binding]:
     yield from walk(node, ())
 
 
-_COMMENTED_KEY_RE = re.compile(r"^(\s*)#\s*([A-Za-z_][\w-]*)\s*:")
+_COMMENTED_KEY_RE = re.compile(r"^(\s*#\s*)([A-Za-z_][\w-]*)\s*:")
 _ACTIVE_KEY_RE = re.compile(r"^(\s*)([A-Za-z_][\w-]*)\s*:")
 _TEMPLATE_VALUE_RE = re.compile(r"\.Values\.([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)")
 
@@ -1363,23 +1373,25 @@ def _helm_template_keys(root: Path, tree: Tree, chart: str) -> set[tuple[str, ..
 
 
 def _helm_dependencies(root: Path, chart_yaml: str) -> set[str]:
-    """Dependency names and aliases declared in ``Chart.yaml``."""
+    """Dependency names and aliases declared in ``Chart.yaml`` or ``requirements.yaml``."""
     import yaml
 
-    try:
-        data = yaml.safe_load(
-            repo_file(root, chart_yaml).read_text(encoding="utf-8", errors="replace")
-        )
-    except (yaml.YAMLError, OSError):
-        return set()
-    if not isinstance(data, dict):
-        return set()
     deps: set[str] = set()
-    for entry in data.get("dependencies") or ():
-        if isinstance(entry, dict):
-            name = entry.get("alias") or entry.get("name")
-            if isinstance(name, str) and name:
-                deps.add(name)
+    req_yaml = str(PurePosixPath(chart_yaml).with_name("requirements.yaml"))
+    for rel in (chart_yaml, req_yaml):
+        try:
+            data = yaml.safe_load(
+                repo_file(root, rel).read_text(encoding="utf-8", errors="replace")
+            )
+        except (yaml.YAMLError, ValueError, OSError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        for entry in data.get("dependencies") or ():
+            if isinstance(entry, dict):
+                name = entry.get("alias") or entry.get("name")
+                if isinstance(name, str) and name:
+                    deps.add(name)
     return deps
 
 
