@@ -744,3 +744,57 @@ def test_helm_unreadable_values_and_invalid_app_version(tmp_path: Path) -> None:
     ]
     index = ValueIndex.build(tmp_path, tree, claims)
     assert check_values(claims, index) == []
+
+
+def test_helm_commented_key_at_left_margin_after_another_key(tmp_path: Path) -> None:
+    chart = tmp_path / "charts" / "app"
+    chart.mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("name: app\nversion: 0.1.0\n", encoding="utf-8")
+    (chart / "values.yaml").write_text(
+        "replicaCount: 1\n# logLevel: info\n",
+        encoding="utf-8",
+    )
+    readme = "| Key | Default |\n| --- | --- |\n| logLevel | info |\n"
+    statements = read_statements("charts/app/README.md", readme)
+    claims = value_claims(statements)
+    tree = Tree.of(["charts/app/Chart.yaml", "charts/app/values.yaml", "charts/app/README.md"])
+    index = ValueIndex.build(tmp_path, tree, claims)
+    assert check_values(claims, index) == []
+
+
+def test_helm_template_parent_prefix_matches_nested_key(tmp_path: Path) -> None:
+    chart = tmp_path / "charts" / "app"
+    (chart / "templates").mkdir(parents=True)
+    (chart / "Chart.yaml").write_text("name: app\nversion: 0.1.0\n", encoding="utf-8")
+    (chart / "values.yaml").write_text("replicaCount: 1\n", encoding="utf-8")
+    (chart / "templates" / "deploy.yaml").write_text(
+        "{{ toYaml .Values.podSecurity }}\n",
+        encoding="utf-8",
+    )
+    readme = "| Key | Default |\n| --- | --- |\n| podSecurity.runAsUser | 1000 |\n"
+    statements = read_statements("charts/app/README.md", readme)
+    claims = value_claims(statements)
+    tree = Tree.of(
+        [
+            "charts/app/Chart.yaml",
+            "charts/app/values.yaml",
+            "charts/app/templates/deploy.yaml",
+            "charts/app/README.md",
+        ]
+    )
+    index = ValueIndex.build(tmp_path, tree, claims)
+    assert check_values(claims, index) == []
+
+
+def test_table_unbackticked_key_requires_key_or_parameter_header() -> None:
+    readme = (
+        "| Setting | Default |\n"
+        "| --- | --- |\n"
+        "| Notifications | true |\n"
+        "\n"
+        "| Parameter | Default |\n"
+        "| --- | --- |\n"
+        "| replicaCount | 1 |\n"
+    )
+    claims = value_claims(read_statements("README.md", readme))
+    assert [c.key for c in claims] == ["replicaCount"]

@@ -290,7 +290,7 @@ def _table_claims(statement: Statement) -> list[ValueClaim]:
     spans = re.findall(r"`([^`]+)`", col0)
     if len(spans) > 1 and all(s.startswith("-") for s in spans):
         spans = [max(spans, key=len)]  # `-n`, `--namespace`
-    if not spans and _KEY_RE.match(col0):
+    if not spans and names[0] in {"key", "parameter"} and _KEY_RE.match(col0):
         spans = [col0]
     if len(spans) != 1 or not _KEY_RE.match(spans[0].strip()):
         return []
@@ -666,8 +666,9 @@ class ValueIndex:
         # 3. Commented out in values.yaml (including nested commented-out blocks)
         if parts in self.chart_commented.get(chart, set()):
             return None
-        # 4. Only read by templates/ (.Values.<key>)
-        if parts in self.chart_template_keys.get(chart, set()):
+        # 4. Only read by templates/ (.Values.<key> or a parent prefix)
+        tmpl_keys = self.chart_template_keys.get(chart, set())
+        if any(parts[:i] in tmpl_keys for i in range(1, len(parts) + 1)):
             return None
         return Binding(
             claim.name,
@@ -1328,7 +1329,7 @@ def _helm_values(root: Path, rel: str, chart: str) -> Iterator[Binding]:
     yield from walk(node, ())
 
 
-_COMMENTED_KEY_RE = re.compile(r"^(\s*#\s*)([A-Za-z_][\w-]*)\s*:")
+_COMMENTED_KEY_RE = re.compile(r"^(\s*)# ?(\s*)([A-Za-z_][\w-]*)\s*:")
 _ACTIVE_KEY_RE = re.compile(r"^(\s*)([A-Za-z_][\w-]*)\s*:")
 _TEMPLATE_VALUE_RE = re.compile(r"\.Values\.([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)")
 
@@ -1347,7 +1348,7 @@ def _helm_commented_keys(root: Path, rel: str) -> set[tuple[str, ...]]:
         match = active or commented
         if not match:
             continue
-        indent, key = len(match.group(1)), match.group(2)
+        indent, key = sum(map(len, match.groups()[:-1])), match.groups()[-1]
         while stack and stack[-1][0] >= indent:
             stack.pop()
         stack.append((indent, key))

@@ -411,7 +411,9 @@ async def check_statements(
                 code_excerpt=evidence.text,
                 reason=_value_reason(verdict, shown),
                 kind="value",
-                suggestion=None if verdict.supported else evidence.value,
+                suggestion=(
+                    None if verdict.supported or evidence.value == "<missing>" else evidence.value
+                ),
                 subject=verdict.claim.key,
                 confidence=verdict.confidence,  # type: ignore[arg-type]
                 evidence={
